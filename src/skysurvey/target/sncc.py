@@ -9,7 +9,21 @@ import numpy as np
 from .timeserie import MultiTemplateTSTransient
 from ..source import get_sncosmo_sourcenames
 
-CC_RATE = 1.0e5 # Perley+2020 | this assumes H0=70, see Transient._RATE_H0.
+CC_RATE = 1.01e5 # Perley+2020 (M<-14) | this assumes H0=70, see Transient._RATE_H0.
+
+# Rates and luminosity functions of the CC families (Perley et al. 2020, ZTF BTS):
+# - fractions of CC_RATE: 1/Vmax rates of each family (Perley+2020 Eq. 2) in the BTS
+#   sample of the paper (quality & purity cuts, peak 2018-06-01 to 2020-07-15, m<18.5);
+#   the single "Ib/c" is shared between Ib and Ic. Fractions add up to 1.
+# - _MAGABS: Gaussian (loc, scale) such that, seen by a flux-limited survey, it gives the
+#   observed BTS peak absolute magnitudes (mean M_obs, std sigma): scale = sigma and
+#   loc = M_obs + 0.6 ln(10) sigma^2 (Malmquist bias) ; i.e., the luminosity function of
+#   the population, not of the observed sample.
+# - BTS peak magnitudes are observed g or r ones, without host extinction correction.
+#   To put them on the skysurvey SNeIa magnitude scale (Bessell B), they are shifted by
+#   -0.21 mag: the offset between the SNeIa observed in a m<18.5 skysurvey simulation
+#   and the BTS SNe Ia (-19.32 vs. -19.11). With this, the SN Ia fraction of a m<18.5
+#   sample is ~75%, as in Perley+2020 (74%, Table 1).
 
 # https://sncosmo.readthedocs.io/en/stable/source-list.html
 
@@ -39,13 +53,8 @@ class VincenziModels( object ):
     _KIND = None
     # takes the v19-*-corr corresponding to the given _KIND
     _TEMPLATES = "complex"
-    # Default rate from Perley 2020 ; this is wrong but close.
-
-    _RATE = np.nan # CC 1e5 * (0.75 *0.72) for Type II.
-    # Perley+2020: CC-rate (all combined) is 1e5 Gyr-3/yr-1
-
-    # For Vincenzi model, we considered average absolute magnitude
-    # as defined in their Table 1. We favor the right-most column.
+    # Rates and luminosity functions are given per class, see CC_RATE above.
+    _RATE = np.nan
 
     @property
     def template(self):
@@ -94,20 +103,18 @@ class SNeII( VincenziModels, MultiTemplateTSTransient ):
         The transient type identifier. The default is ``"SN II"``.
 
     _RATE : float, optional
-        Volumetric rate. Calculated as :math:`CC\_RATE \times 0.649`,
-        consistent with the Type II fraction from Perley et al. 2020.
+        Volumetric rate. Calculated as :math:`CC\_RATE \times 0.6732`,
+        the SN II fraction in the BTS sample of Perley et al. 2020.
 
     _MAGABS : tuple, optional
         The peak absolute magnitude distribution ``(mean, sigma)``.
-        The default is ``(-17.48, 0.7)``, based on BTS z < 0.05.
+        The default is ``(-16.59, 0.97)``, from the BTS sample of
+        Perley et al. 2020 (see `CC_RATE`).
     """
     _KIND = "SN II"
-    # change the absolute magnitude parameters
-    # Perley+2020 total cc-rate * relative rate from Vincenzi+2019
-    # This is consistant with Perley+2020 for type II being 75% * 72%
-    _RATE = CC_RATE * 0.649  # this combines IIL & IIP
+    _RATE = CC_RATE * 0.6732  # this combines IIL & IIP (149 BTS SNe II)
     # _MAGABS = (-16.0, 1.3) # Table 1 of Vincenzi19
-    _MAGABS = (-17.48, 0.7) # MR from BTS z<0.05
+    _MAGABS = (-16.59, 0.97) # BTS (Perley+2020), see CC_RATE
 
 class SNeIIn( VincenziModels, MultiTemplateTSTransient ):
     r"""SNe IIn model from Vincenzi et al. 2019.
@@ -118,16 +125,17 @@ class SNeIIn( VincenziModels, MultiTemplateTSTransient ):
         The transient type identifier. The default is ``"SN IIn"``.
 
     _RATE : float, optional
-        Volumetric rate. Calculated as :math:`CC\_RATE \times 0.047`.
+        Volumetric rate. Calculated as :math:`CC\_RATE \times 0.0394`.
 
     _MAGABS : tuple, optional
         The peak absolute magnitude distribution ``(mean, sigma)``.
-        The default is ``(-18.0, 0.8)``, based on BTS z < 0.05.
+        The default is ``(-17.17, 1.14)``, from the BTS sample of
+        Perley et al. 2020 (see `CC_RATE`).
     """
     _KIND = "SN IIn"
-    _RATE = CC_RATE * 0.047
+    _RATE = CC_RATE * 0.0394 # 27 BTS SNe IIn
     #_MAGABS = (-17.7, 1.1) # Table 1 of Vincenzi19
-    _MAGABS = (-18.0, 0.8) # MR from BTS z<0.05
+    _MAGABS = (-17.17, 1.14) # BTS (Perley+2020), see CC_RATE
 
 class SNeIIb( VincenziModels, MultiTemplateTSTransient ):
     r"""SNe IIb model from Vincenzi et al. 2019.
@@ -138,16 +146,17 @@ class SNeIIb( VincenziModels, MultiTemplateTSTransient ):
         The transient type identifier. The default is ``"SN IIb"``.
 
     _RATE : float, optional
-        Volumetric rate. Calculated as :math:`CC\_RATE \times 0.109`.
+        Volumetric rate. Calculated as :math:`CC\_RATE \times 0.0901`.
 
     _MAGABS : tuple, optional
         The peak absolute magnitude distribution ``(mean, sigma)``.
-        The default is ``(-17.45, 0.6)``, based on BTS z < 0.05.
+        The default is ``(-16.28, 1.05)``, from the BTS sample of
+        Perley et al. 2020 (see `CC_RATE`).
     """
     _KIND = "SN IIb"
-    _RATE = CC_RATE * 0.109
+    _RATE = CC_RATE * 0.0901 # 15 BTS SNe IIb
     #_MAGABS = (-16.7, 2.0) # Table 1 of Vincenzi19
-    _MAGABS = (-17.45, 0.6) # MR from BTS z<0.05
+    _MAGABS = (-16.28, 1.05) # BTS (Perley+2020), see CC_RATE
 
 # =============== #
 #                 #
@@ -163,17 +172,17 @@ class SNeIb( VincenziModels, MultiTemplateTSTransient ):
         The transient type identifier. The default is ``"SN Ib"``.
 
     _RATE : float, optional
-        Volumetric rate. Calculated as :math:`CC\_RATE \times 0.108`.
+        Volumetric rate. Calculated as :math:`CC\_RATE \times 0.0913`.
 
     _MAGABS : tuple, optional
         The peak absolute magnitude distribution ``(mean, sigma)``.
-        The default is ``(-17.35, 0.53)``, based on BTS z < 0.05.
+        The default is ``(-16.28, 1.08)``, from the BTS sample of
+        Perley et al. 2020 (see `CC_RATE`).
     """
     _KIND = "SN Ib"
-    _RATE = CC_RATE * 0.108
-    # changing the errors averaging with R14
+    _RATE = CC_RATE * 0.0913 # 16 BTS SNe Ib (+ half of the Ib/c)
     #_MAGABS = (-18.3, 0.5) # Table 1 of Vincenzi19
-    _MAGABS = (-17.35, 0.53) # MR from BTS z<0.05
+    _MAGABS = (-16.28, 1.08) # BTS (Perley+2020), see CC_RATE
 
 class SNeIc( VincenziModels, MultiTemplateTSTransient ):
     r"""SNe Ic model from Vincenzi et al. 2019.
@@ -184,16 +193,17 @@ class SNeIc( VincenziModels, MultiTemplateTSTransient ):
         The transient type identifier. The default is ``"SN Ic"``.
 
     _RATE : float, optional
-        Volumetric rate. Calculated as :math:`CC\_RATE \times 0.075`.
+        Volumetric rate. Calculated as :math:`CC\_RATE \times 0.0793`.
 
     _MAGABS : tuple, optional
         The peak absolute magnitude distribution ``(mean, sigma)``.
-        The default is ``(-17.50, 0.7)``, based on BTS z < 0.05.
+        The default is ``(-17.04, 0.87)``, from the BTS sample of
+        Perley et al. 2020 (see `CC_RATE`).
     """
     _KIND = "SN Ic"
-    _RATE = CC_RATE * 0.075
+    _RATE = CC_RATE * 0.0793 # 27 BTS SNe Ic (+ half of the Ib/c)
     # _MAGABS = (-17.4, 0.7) # Table 1 of Vincenzi19
-    _MAGABS = (-17.50, 0.7) # MR from BTS z<0.05
+    _MAGABS = (-17.04, 0.87) # BTS (Perley+2020), see CC_RATE
 
 class SNeIcBL( VincenziModels, MultiTemplateTSTransient ):
     r"""SNe Ic-BL model from Vincenzi et al. 2019.
@@ -204,14 +214,14 @@ class SNeIcBL( VincenziModels, MultiTemplateTSTransient ):
         The transient type identifier. The default is ``"SN Ic-BL"``.
 
     _RATE : float, optional
-        Volumetric rate. Calculated as :math:`CC\_RATE \times 0.097`,
-        joining rates from SNe Ic-BL and SNe Ic-pec.
+        Volumetric rate. Calculated as :math:`CC\_RATE \times 0.0267`.
 
     _MAGABS : tuple, optional
         The peak absolute magnitude distribution ``(mean, sigma)``.
-        The default is ``(-18.12, 0.9)``, based on BTS z < 0.05.
+        The default is ``(-17.35, 0.91)``, from the BTS sample of
+        Perley et al. 2020 (see `CC_RATE`).
     """
     _KIND = "SN Ic-BL"
-    _RATE = CC_RATE * 0.097 # joining Ic-BL & Ic-pec
+    _RATE = CC_RATE * 0.0267 # 15 BTS SNe Ic-BL
     # _MAGABS = (-17.7, 1.2) # Table 1 of Vincenzi19
-    _MAGABS = (-18.12, 0.9) # MR from BTS z<0.05
+    _MAGABS = (-17.35, 0.91) # BTS (Perley+2020), see CC_RATE

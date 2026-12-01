@@ -1,5 +1,6 @@
 import numpy as np
-from skysurvey.target.sncc import VincenziModels, SnanaModels, SNeII, SNeIIn, SNeIIb, SNeIb, SNeIc, SNeIcBL
+import pytest
+from skysurvey.target.sncc import CC_RATE, VincenziModels, SnanaModels, SNeII, SNeIIn, SNeIIb, SNeIb, SNeIc, SNeIcBL
 from unittest.mock import patch
 
 
@@ -60,16 +61,15 @@ def test_sneii_instantiation():
 
 def test_sneii_attributes():
     sneii = SNeII()
-    CC_RATE = 1.0e5
 
     assert hasattr(sneii, "_KIND")
     assert sneii._KIND == "SN II"
 
     assert hasattr(sneii, "_RATE")
-    assert sneii._RATE == CC_RATE * 0.649 
+    assert sneii._RATE == CC_RATE * 0.6732
 
     assert hasattr(sneii, "_MAGABS")
-    assert sneii._MAGABS == (-17.48, 0.7)
+    assert sneii._MAGABS == (-16.59, 0.97)
 
 # tests for the class SNeIIn
 def test_sneiin_instantiation():
@@ -79,16 +79,15 @@ def test_sneiin_instantiation():
 
 def test_sneiin_attributes():
     sneiin = SNeIIn()
-    CC_RATE = 1.0e5
 
     assert hasattr(sneiin, "_KIND")
     assert sneiin._KIND == "SN IIn"
 
     assert hasattr(sneiin, "_RATE")
-    assert sneiin._RATE == CC_RATE * 0.047
+    assert sneiin._RATE == CC_RATE * 0.0394
 
     assert hasattr(sneiin, "_MAGABS")
-    assert sneiin._MAGABS == (-18.0, 0.8)
+    assert sneiin._MAGABS == (-17.17, 1.14)
 
 # tests for the class SNeIIb
 def test_sneiib_instantiation():
@@ -98,16 +97,15 @@ def test_sneiib_instantiation():
 
 def test_sneiib_attributes():
     sneiib = SNeIIb()
-    CC_RATE = 1.0e5
 
     assert hasattr(sneiib, "_KIND")
     assert sneiib._KIND == "SN IIb"
 
     assert hasattr(sneiib, "_RATE")
-    assert sneiib._RATE == CC_RATE * 0.109
+    assert sneiib._RATE == CC_RATE * 0.0901
 
     assert hasattr(sneiib, "_MAGABS")
-    assert sneiib._MAGABS == (-17.45, 0.6)
+    assert sneiib._MAGABS == (-16.28, 1.05)
 
 # tests for the class SNeIb
 def test_sneib_instantiation():
@@ -117,16 +115,15 @@ def test_sneib_instantiation():
 
 def test_sneib_attributes():
     sneib = SNeIb()
-    CC_RATE = 1.0e5
 
     assert hasattr(sneib, "_KIND")
     assert sneib._KIND == "SN Ib"
 
     assert hasattr(sneib, "_RATE")
-    assert sneib._RATE == CC_RATE * 0.108
+    assert sneib._RATE == CC_RATE * 0.0913
 
     assert hasattr(sneib, "_MAGABS")
-    assert sneib._MAGABS == (-17.35, 0.53)
+    assert sneib._MAGABS == (-16.28, 1.08)
 
 # tests for the class SNeIc
 def test_sneic_instantiation():
@@ -136,16 +133,15 @@ def test_sneic_instantiation():
 
 def test_sneic_attributes():
     sneic = SNeIc()
-    CC_RATE = 1.0e5
 
     assert hasattr(sneic, "_KIND")
     assert sneic._KIND == "SN Ic"
 
     assert hasattr(sneic, "_RATE")
-    assert sneic._RATE == CC_RATE * 0.075
+    assert sneic._RATE == CC_RATE * 0.0793
 
     assert hasattr(sneic, "_MAGABS")
-    assert sneic._MAGABS == (-17.50, 0.7)
+    assert sneic._MAGABS == (-17.04, 0.87)
 
 # tests for the class SNeIcBL
 def test_sneicbl_instantiation():
@@ -155,13 +151,36 @@ def test_sneicbl_instantiation():
 
 def test_sneicbl_attributes():
     sneicbl = SNeIcBL()
-    CC_RATE = 1.0e5
 
     assert hasattr(sneicbl, "_KIND")
     assert sneicbl._KIND == "SN Ic-BL"
 
     assert hasattr(sneicbl, "_RATE")
-    assert sneicbl._RATE == CC_RATE * 0.097
+    assert sneicbl._RATE == CC_RATE * 0.0267
 
     assert hasattr(sneicbl, "_MAGABS")
-    assert sneicbl._MAGABS == (-18.12, 0.9)
+    assert sneicbl._MAGABS == (-17.35, 0.91)
+
+# tests for the CC rates and luminosity functions (Perley et al. 2020)
+CC_CLASSES = [SNeII, SNeIIn, SNeIIb, SNeIb, SNeIc, SNeIcBL]
+
+def test_cc_rates_sum_to_cc_rate():
+    assert CC_RATE == 1.01e5
+    assert np.isclose(np.sum([cls._RATE for cls in CC_CLASSES]), CC_RATE), "CC family rates should add up to CC_RATE"
+
+def test_cc_snia_fraction_magnitude_limited():
+    """ In a flux-limited sample at low redshift, ~74% of the SNe are SNe Ia (Perley et al. 2020, Table 1).
+
+    Euclidean counts: N ∝ rate * <10^(-0.6 magabs)> (for a Gaussian magabs:
+    exp(-k loc + (k scale)^2 / 2), with k = 0.6 ln(10)).
+    """
+    from skysurvey import SNeIa
+
+    magabs_snia = SNeIa.from_draw(size=20_000, zmax=0.05).data["magabs"]  # 20 000: MC noise < 0.005 on the fraction
+    n_snia = SNeIa._RATE * np.mean(10**(-0.6 * magabs_snia))
+
+    k = 0.6 * np.log(10)
+    n_cc = np.sum([cls._RATE * np.exp(-k * cls._MAGABS[0] + 0.5 * (k * cls._MAGABS[1])**2)
+                   for cls in CC_CLASSES])
+
+    assert n_snia / (n_snia + n_cc) == pytest.approx(0.74, abs=0.03), "SN Ia fraction of a flux-limited sample should be ~74%"
