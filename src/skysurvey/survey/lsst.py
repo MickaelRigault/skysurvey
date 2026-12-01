@@ -21,8 +21,8 @@ from shapely import geometry
 from .basesurvey import GridSurvey
 from ..tools.projection import camera_to_sky, sky_to_camera
 
-__all__ = ["LSST", "get_lsst_ccd_footprints", "get_lsst_footprint", "get_lsst_fields",
-           "parse_opsim", "read_opsim"]
+__all__ = ["LSST", "LSSTDeepFields", "get_lsst_ccd_footprints", "get_lsst_footprint", "get_lsst_fields",
+           "parse_opsim", "read_opsim", "get_opsim_columns", "get_deepfield_names"]
 
 
 # ================= #
@@ -52,6 +52,13 @@ LSST_RAFT_VENDORS = {"R01": "ITL", "R02": "ITL", "R03": "ITL",
 
 # SMTN-002 (version of 2026-08-12): magnitude giving 1 electron per second
 LSST_ZP_INSTRUMENTAL = {"u": 26.52, "g": 28.51, "r": 28.36, "i": 28.17, "z": 27.78, "y": 26.82}
+
+# OpSim columns needed by parse_opsim (``band``: ``filter`` in old OpSim versions, see read_opsim)
+OPSIM_COLUMNS = ["observationId", "fieldRA", "fieldDec", "rotSkyPos", "observationStartMJD",
+                 "band", "fiveSigmaDepth", "visitExposureTime"]
+
+# Deep drilling fields, as named in the OpSim labels ("ddf_cosmos" in target_name, "DD:COSMOS" in note)
+LSST_DEEPFIELDS = ["cosmos", "ecdfs", "edfs_a", "edfs_b", "elaiss1", "xmm_lss"]
 
 
 # Geopandas of the individual ccd footprint within the camera
@@ -271,6 +278,26 @@ def radec_to_camera(ra, dec, ra_boresight, dec_boresight, rotskypos=0):
 # ================== #
 #   Visits (OpSim)   #
 # ================== #
+def get_opsim_columns(filepath):
+    """Get the columns of the OBSERVATIONS table of an OpSim database.
+
+    Parameters
+    ----------
+    filepath : str
+        Path to the OpSim database.
+
+    Returns
+    -------
+    list of str
+        The column names.
+    """
+    import sqlite3
+    connect = sqlite3.connect(filepath)
+    cursor = connect.execute("PRAGMA table_info(OBSERVATIONS)")
+    columns = [row[1] for row in cursor.fetchall()]
+    connect.close()
+    return columns
+
 def read_opsim(filepath, columns = ["fieldRA", "fieldDec", "observationStartMJD",
                                     "visitExposureTime", "filter", "skyBrightness",
                                     "fiveSigmaDepth", "night", "numExposures",
@@ -286,10 +313,11 @@ def read_opsim(filepath, columns = ["fieldRA", "fieldDec", "observationStartMJD"
     columns : list of str or None, optional
         List of columns to load from the OBSERVATIONS table. If None, all
         columns are loaded. If 'note' is requested but absent, 'scheduler_note'
-        is used instead if available, otherwise it is dropped. The default is
-        ["fieldRA", "fieldDec", "observationStartMJD", "visitExposureTime",
-        "filter", "skyBrightness", "fiveSigmaDepth", "night", "numExposures",
-        "observationId"].
+        is used instead if available, otherwise it is dropped. If 'band' is
+        requested but absent (OpSim < v4), 'filter' is loaded as 'band'.
+        The default is ["fieldRA", "fieldDec", "observationStartMJD",
+        "visitExposureTime", "filter", "skyBrightness", "fiveSigmaDepth",
+        "night", "numExposures", "observationId"].
 
     sql_where : str, optional
         SQL condition to select the rows to load (e.g. 'night<365').
@@ -301,11 +329,7 @@ def read_opsim(filepath, columns = ["fieldRA", "fieldDec", "observationStartMJD"
         The loaded observations.
     """
     import sqlite3
-    connect = sqlite3.connect(filepath)
-
-    # Detect which note column name this db uses, if any
-    cursor = connect.execute("PRAGMA table_info(OBSERVATIONS)")
-    available_cols = {row[1] for row in cursor.fetchall()}
+    available_cols = set(get_opsim_columns(filepath))
 
     if columns is None:
         sql_columns = "*"
@@ -317,6 +341,12 @@ def read_opsim(filepath, columns = ["fieldRA", "fieldDec", "observationStartMJD"
                 cols[cols.index("note")] = "scheduler_note"
             elif "note" not in available_cols:
                 cols.remove("note") # if neither exist, just drop it
+
+        # band (u, g, ...) is the filter in old opsim versions. Since v5.3, filter is the
+        # physical filter id (e.g. r_57).
+        if "band" in cols and "band" not in available_cols:
+            cols[cols.index("band")] = "filter AS band"
+
         sql_columns = ", ".join(np.atleast_1d(cols))
 
     if sql_where is None:
@@ -324,6 +354,7 @@ def read_opsim(filepath, columns = ["fieldRA", "fieldDec", "observationStartMJD"
     else:
         sql_where = f"WHERE {sql_where}"
 
+    connect = sqlite3.connect(filepath)
     df = pandas.read_sql_query(f'SELECT {sql_columns} FROM OBSERVATIONS {sql_where}', connect)
     connect.close()
     return df
@@ -364,7 +395,8 @@ def get_lsst_gain(band, exptime, zp=30, zp_instrumental=None):
 
 
 # reads the opsim visits and provides the data that should be used by skysurvey
-def parse_opsim(opsim, sql_where=None, zp=30, zp_instrumental=None, rotate=True):
+def parse_opsim(opsim, sql_where=None, zp=30, zp_instrumental=None, rotate=True,
+                keep_columns=None):
     """Parse OpSim visits into skysurvey observing data.
 
     OpSim gives one row per visit (no CCD information): the boresight
@@ -377,8 +409,9 @@ def parse_opsim(opsim, sql_where=None, zp=30, zp_instrumental=None, rotate=True)
     opsim : str or pandas.DataFrame
         Path to the OpSim database, or the visits themselves (e.g. from
         :func:`read_opsim`), with ``observationId``, ``fieldRA``,
-        ``fieldDec``, ``rotSkyPos``, ``observationStartMJD``, ``filter``,
-        ``fiveSigmaDepth`` and ``visitExposureTime``.
+        ``fieldDec``, ``rotSkyPos``, ``observationStartMJD``, ``band`` (or
+        ``filter`` for OpSim < v4), ``fiveSigmaDepth`` and
+        ``visitExposureTime``.
 
     sql_where : str, optional
         SQL condition to select the visits (e.g. ``"night < 365"``). Only
@@ -395,12 +428,22 @@ def parse_opsim(opsim, sql_where=None, zp=30, zp_instrumental=None, rotate=True)
         Use the camera rotation of each visit. If False, all visits have
         ``rotskypos=0``. The default is True.
 
+    keep_columns : list of str or None, optional
+        Other OpSim columns copied to the data (e.g. ``["airmass", "night"]``).
+        If None, ``target_name`` if the OpSim has it. The default is None.
+
     Returns
     -------
     pandas.DataFrame
-        One row per visit, with ``mjd``, ``band`` (``lsst`` + filter),
-        ``skynoise``, ``gain``, ``zp``, ``fieldid`` (``observationId``) and the
-        boresight ``ra``, ``dec`` and ``rotskypos`` (deg).
+        One row per visit, with ``mjd``, ``band`` (``lsst`` + band),
+        ``skynoise``, ``gain``, ``zp``, ``fieldid`` (``observationId``), the
+        boresight ``ra``, ``dec`` and ``rotskypos`` (deg), and the
+        `keep_columns`.
+
+    Raises
+    ------
+    ValueError
+        If a column of `keep_columns` is not in the OpSim.
 
     Warns
     -----
@@ -409,25 +452,131 @@ def parse_opsim(opsim, sql_where=None, zp=30, zp_instrumental=None, rotate=True)
     """
     from ..tools.utils import get_skynoise_from_maglimit
 
+    available_cols = get_opsim_columns(opsim) if type(opsim) is str else list(opsim.columns)
+    if keep_columns is None:
+        keep_columns = [k for k in ["target_name"] if k in available_cols]
+    else:
+        keep_columns = list(np.atleast_1d(keep_columns))
+        if (missing := [k for k in keep_columns if k not in available_cols]):
+            raise ValueError(f"keep_columns not in the opsim: {missing}")
+
     if type(opsim) is str:
-        columns = ["observationId", "fieldRA", "fieldDec", "rotSkyPos", "observationStartMJD",
-                   "filter", "fiveSigmaDepth", "visitExposureTime"]
+        columns = OPSIM_COLUMNS + [k for k in keep_columns if k not in OPSIM_COLUMNS]
         opsim = read_opsim(opsim, columns=columns, sql_where=sql_where)
     elif sql_where is not None:
         warnings.warn("sql_where is ignored: the visits are already loaded.")
 
+    # u, g, ...: since OpSim v5.3, filter is the physical filter id (e.g. r_57), not the band.
+    band = opsim["band"] if "band" in opsim else opsim["filter"]
     rotskypos = opsim["rotSkyPos"].to_numpy() if rotate else 0.
     data = pandas.DataFrame({"mjd": opsim["observationStartMJD"].to_numpy(),
-                             "band": ("lsst" + opsim["filter"]).to_numpy(),
+                             "band": ("lsst" + band).to_numpy(),
                              "skynoise": get_skynoise_from_maglimit(opsim["fiveSigmaDepth"].to_numpy(), zp=zp),
-                             "gain": get_lsst_gain(opsim["filter"], opsim["visitExposureTime"].to_numpy(),
+                             "gain": get_lsst_gain(band, opsim["visitExposureTime"].to_numpy(),
                                                    zp=zp, zp_instrumental=zp_instrumental),
                              "zp": zp,
                              "fieldid": opsim["observationId"].to_numpy(),
                              "ra": opsim["fieldRA"].to_numpy(),
                              "dec": opsim["fieldDec"].to_numpy(),
-                             "rotskypos": rotskypos})
+                             "rotskypos": rotskypos,
+                            })
+    for key_ in keep_columns: # other opsim columns
+        data[key_] = opsim[key_].to_numpy()
+
     return data
+
+
+# deep drilling fields
+def parse_deepfields(fields="*"):
+    """Normalise deep field names (e.g. ``"COSMOS"``, ``"ddf_edfs_a"``, ``"xmm-lss"``).
+
+    Parameters
+    ----------
+    fields : str or list of str, optional
+        Deep field name(s), case insensitive, with or without the ``ddf_``
+        prefix. ``"*"`` means all fields. The default is ``"*"``.
+
+    Returns
+    -------
+    list of str or None
+        The lower case names without prefix (e.g. ``["cosmos", "edfs_a"]``),
+        or None for all fields.
+    """
+    if isinstance(fields, str) and fields == "*":
+        return None
+
+    fields = [str(field_).lower().replace("-", "_").strip() for field_ in np.atleast_1d(fields)]
+    return [field_.removeprefix("ddf_").removeprefix("dd:") for field_ in fields]
+
+def get_deepfield_names(labels, fields="*"):
+    """Get the deep field of each visit from its OpSim label.
+
+    The deep fields are read from the OpSim labels: ``target_name`` (e.g.
+    ``"ddf_cosmos, lowdust"`` or ``"lowdust, ddf_cosmos"``) or, for OpSim < v4,
+    ``note`` (e.g. ``"DD:COSMOS"``). A requested field matches the deep fields
+    with the same name or starting with it: ``"edfs"`` matches ``edfs_a`` and
+    ``edfs_b``. A visit labelled with several deep fields gets the first one
+    requested.
+
+    Parameters
+    ----------
+    labels : pandas.Series or array_like
+        OpSim label of each visit.
+
+    fields : str or list of str, optional
+        Deep field(s) to consider (see :func:`parse_deepfields`), e.g.
+        ``["cosmos", "edfs_a"]``. ``"*"`` means all fields (see
+        `LSST_DEEPFIELDS`). The default is ``"*"``.
+
+    Returns
+    -------
+    pandas.Series
+        Deep field name (e.g. ``"edfs_a"``) of each visit, NaN for visits of
+        none of the `fields`; indexed as `labels`.
+    """
+    labels = pandas.Series(labels) if not isinstance(labels, pandas.Series) else labels
+    requested = parse_deepfields(fields)
+
+    # all the deep fields of each visit: (visit, match) -> name
+    names = labels.astype(str).str.lower().str.extractall(r"(?:ddf_|dd:)([a-z0-9_]+)")[0]
+    if requested is not None:
+        flag = np.zeros(len(names), dtype=bool)
+        for field_ in requested: # same name, or starting with it (edfs -> edfs_a, edfs_b)
+            flag |= (names == field_) | names.str.startswith(f"{field_}_")
+        names = names[flag]
+
+    # first requested deep field of each visit
+    first = names.groupby(level=0).first()
+    return pandas.Series(first.reindex(labels.index).to_numpy(), index=labels.index, name="deepfield")
+
+def get_deepfields_sql(fields="*", label_key="target_name"):
+    """Get the SQL condition selecting the visits of deep fields in an OpSim.
+
+    This preselects the visits in the database (see :func:`get_deepfield_names`
+    for the exact selection).
+
+    Parameters
+    ----------
+    fields : str or list of str, optional
+        Deep field(s) (see :func:`parse_deepfields`). The default is ``"*"``.
+
+    label_key : str, optional
+        OpSim label column: ``"target_name"`` (OpSim >= v4) or ``"note"``.
+        The default is ``"target_name"``.
+
+    Returns
+    -------
+    str
+        SQL condition, e.g. ``"(target_name LIKE '%ddf_cosmos%' OR ...)"``.
+    """
+    requested = parse_deepfields(fields)
+    if requested is None:
+        requested = [""] # any deep field
+
+    # LIKE is case insensitive; '_' matches any character (harmless here)
+    conditions = [f"{label_key} LIKE '%{prefix_}{field_}%'"
+                  for field_ in requested for prefix_ in ["ddf_", "dd:"]]
+    return "(" + " OR ".join(conditions) + ")"
 
 
 def get_lsst_fields(ra, dec, rotskypos=0, fieldid=None, footprint=None):
@@ -518,7 +667,7 @@ class LSST( GridSurvey ):
 
     @classmethod
     def from_opsim(cls, opsim, sql_where=None, per_ccd=True, rotate=True,
-                   exclude_ccds=None, zp=30, zp_instrumental=None):
+                   exclude_ccds=None, zp=30, zp_instrumental=None, keep_columns=None):
         """Load an LSST survey from an OpSim database.
 
         Parameters
@@ -550,6 +699,10 @@ class LSST( GridSurvey ):
             Instrumental zero point per band (see :func:`get_lsst_gain`).
             The default is None.
 
+        keep_columns : list of str or None, optional
+            Other OpSim columns copied to the data (see :func:`parse_opsim`).
+            If None, ``target_name`` if the OpSim has it. The default is None.
+
         Returns
         -------
         LSST
@@ -561,7 +714,8 @@ class LSST( GridSurvey ):
             If `exclude_ccds` is given with ``per_ccd=False`` (ignored).
         """
         data = parse_opsim(opsim, sql_where=sql_where, zp=zp,
-                           zp_instrumental=zp_instrumental, rotate=rotate)
+                           zp_instrumental=zp_instrumental, rotate=rotate,
+                           keep_columns=keep_columns)
 
         # one field per visit: the camera outline, rotated.
         fields = get_lsst_fields(data["ra"], data["dec"], data["rotskypos"], fieldid=data["fieldid"])
@@ -802,3 +956,300 @@ class LSST( GridSurvey ):
             self._ccd_footprints = get_lsst_ccd_footprints()
 
         return self._ccd_footprints
+
+
+# ================ #
+#                  #
+#  LSST DeepFields #
+#                  #
+# ================ #
+class LSSTDeepFields( LSST ):
+    """The LSST deep drilling fields, from OpSim visits.
+
+    This is :class:`LSST` restricted to the visits of the deep drilling fields
+    (COSMOS, ECDFS, EDFS_a, EDFS_b, ELAIS-S1, XMM-LSS), with the deep field of
+    each visit in the ``deepfield`` data column (e.g. ``"cosmos"``). See
+    :meth:`from_opsim`, the preferred way to build an instance, and
+    :meth:`select_deepfields` to focus on some of them.
+
+    All the visits pointing at a deep field are kept, those of the deep field
+    sequences and those of the wide survey falling on it: the fields are read
+    from the OpSim labels (``target_name``, see :func:`get_deepfield_names`),
+    not from ``observation_reason``.
+
+    Parameters
+    ----------
+    data : pandas.DataFrame, optional
+        Observing data, with ``fieldid`` and ``deepfield`` columns. The
+        default is None.
+
+    fields : geopandas.GeoDataFrame, optional
+        Visit geometries (see :class:`LSST`). The default is None.
+
+    label_key : str, optional
+        Data column with the OpSim label of each visit, from which the deep
+        fields are read (``"target_name"``, or ``"note"`` for OpSim < v4).
+        The default is ``"target_name"``.
+
+    **kwargs
+        Goes to :class:`LSST` (e.g. `per_ccd`, `ccd_footprints`).
+    """
+
+    def __init__(self, data=None, fields=None, label_key="target_name", **kwargs):
+        """Initialize the LSSTDeepFields class. See the class docstring."""
+        self._label_key = label_key
+        super().__init__(data=data, fields=fields, **kwargs)
+
+    @classmethod
+    def from_opsim(cls, opsim, fields="*", sql_where=None, keep_columns=None, **kwargs):
+        """Load the LSST deep drilling fields from an OpSim database.
+
+        Parameters
+        ----------
+        opsim : str or pandas.DataFrame
+            Path to the OpSim database, or the visits themselves (see
+            :func:`parse_opsim`), with ``target_name`` (or ``note``).
+
+        fields : str or list of str, optional
+            Deep field(s) to load, case insensitive, e.g. ``"cosmos"`` or
+            ``["cosmos", "edfs_a"]``; ``"edfs"`` means ``edfs_a`` and
+            ``edfs_b`` (see :func:`get_deepfield_names`). ``"*"`` means all
+            the deep fields. The default is ``"*"``.
+
+        sql_where : str, optional
+            Other SQL condition to select the visits (e.g. ``"night <= 365"``),
+            combined with the selection of the `fields`. The default is None.
+
+        keep_columns : list of str or None, optional
+            Other OpSim columns copied to the data (see :func:`parse_opsim`);
+            the label column is always kept. The default is None.
+
+        **kwargs
+            Goes to :meth:`LSST.from_opsim` (e.g. `per_ccd`, `rotate`,
+            `exclude_ccds`, `zp`).
+
+        Returns
+        -------
+        LSSTDeepFields
+            The survey of the deep fields.
+
+        Raises
+        ------
+        ValueError
+            If the OpSim has no label column (``target_name`` or ``note``), or
+            no visit of the requested `fields`.
+
+        Warns
+        -----
+        UserWarning
+            If some requested `fields` have no visit.
+        """
+        # = OpSim label column: target_name (OpSim >= v4) or note = #
+        available_cols = get_opsim_columns(opsim) if type(opsim) is str else list(opsim.columns)
+        label_key = next((k for k in ["target_name", "note"] if k in available_cols), None)
+        if label_key is None:
+            raise ValueError("the opsim has no target_name nor note column to find the deep fields.")
+
+        keep_columns = [] if keep_columns is None else list(np.atleast_1d(keep_columns))
+        keep_columns = keep_columns + [k for k in [label_key] if k not in keep_columns]
+
+        # = visits of the requested deep fields = #
+        if type(opsim) is str:
+            where = get_deepfields_sql(fields, label_key=label_key)
+            if sql_where is not None:
+                where = f"({sql_where}) AND {where}"
+
+            columns = OPSIM_COLUMNS + [k for k in keep_columns if k not in OPSIM_COLUMNS]
+            opsim = read_opsim(opsim, columns=columns, sql_where=where)
+        elif sql_where is not None:
+            warnings.warn("sql_where is ignored: the visits are already loaded.")
+
+        deepfield = get_deepfield_names(opsim[label_key], fields=fields)
+        opsim = opsim[deepfield.notna()].assign(deepfield=deepfield[deepfield.notna()])
+        if len(opsim) == 0:
+            raise ValueError(f"no visit of the deep fields {fields} in the opsim.")
+
+        cls._warn_missing_deepfields_(opsim["deepfield"], fields)
+        this = super().from_opsim(opsim, keep_columns=keep_columns + ["deepfield"], **kwargs)
+        this._label_key = label_key
+        return this
+
+    # ================ #
+    #   Methods        #
+    # ================ #
+    def select_deepfields(self, fields):
+        """Get a copy of the survey restricted to some deep fields.
+
+        Parameters
+        ----------
+        fields : str or list of str
+            Deep field(s) to keep, e.g. ``"cosmos"`` or ``["edfs_a", "edfs_b"]``
+            (see :meth:`from_opsim`).
+
+        Returns
+        -------
+        LSSTDeepFields
+            A new instance with the visits of these fields only (the
+            ``deepfield`` of visits labelled with several fields is updated).
+
+        Raises
+        ------
+        ValueError
+            If there is no visit of these fields.
+
+        Warns
+        -----
+        UserWarning
+            If some requested `fields` have no visit.
+        """
+        deepfield = get_deepfield_names(self.data[self.label_key], fields=fields)
+        flag = deepfield.notna()
+        if not flag.any():
+            raise ValueError(f"no visit of the deep fields {fields}: the survey has {self.deepfields}")
+
+        self._warn_missing_deepfields_(deepfield[flag], fields)
+        data = self.data[flag].assign(deepfield=deepfield[flag])
+        fields_ = self.fields.loc[data["fieldid"]] # one field per visit
+        return self.__class__(data=data, fields=fields_, footprint=self.footprint,
+                              per_ccd=self.per_ccd, ccd_footprints=self.ccd_footprints,
+                              label_key=self.label_key)
+
+    # --------- #
+    #   PLOT    #
+    # --------- #
+    def show_nexposures(self, fields=None, ax=None, per_deepfield=True, bands=None,
+                        band_colors=None, boundary=None, **kwargs): # pragma: no cover
+        """Show the number of exposures per night, one row per deep field.
+
+        Parameters
+        ----------
+        fields : str, list of str or None, optional
+            Deep field(s) to show, e.g. ``"cosmos"`` or ``["edfs_a", "edfs_b"]``
+            (``"edfs"`` means both, see :func:`get_deepfield_names`). If None,
+            all the deep fields of the survey. The default is None.
+
+        ax : matplotlib.axes.Axes, list of Axes or None, optional
+            Axes where to draw: one per deep field if `per_deepfield`, a single
+            one otherwise (or for a single deep field). If None, a new figure
+            is created, with one row per deep field. The default is None.
+
+        per_deepfield : bool, optional
+            One row per deep field. If False, the `fields` together on a single
+            axes (see :meth:`skysurvey.survey.core.BaseSurvey.show_nexposures`).
+            The default is True.
+
+        bands : list or None, optional
+            Bands to show. If None, all the observed bands, from blue to red.
+            The default is None.
+
+        band_colors : list or None, optional
+            Colors for each band (see
+            :meth:`~skysurvey.survey.core.BaseSurvey.show_nexposures`).
+            The default is None.
+
+        boundary : float or None, optional
+            Time of day separating two nights (fraction of the UT day). If
+            None, from all the visits (:meth:`get_night_boundary`).
+            The default is None.
+
+        **kwargs
+            Goes to :meth:`~skysurvey.survey.core.BaseSurvey.show_nexposures`
+            (e.g. `ybreak`, `perband`, `legend`, `exposure_key`).
+
+        Returns
+        -------
+        matplotlib.figure.Figure
+            The figure.
+
+        Raises
+        ------
+        ValueError
+            If the survey has none of the `fields`, or if the number of axes
+            does not match the number of deep fields.
+
+        Warns
+        -----
+        UserWarning
+            If some requested `fields` have no visit.
+        """
+        # = deep fields to show = #
+        if fields is None:
+            deepfields = self.deepfields
+        else:
+            requested = parse_deepfields(fields)
+            deepfields = [name_ for name_ in self.deepfields
+                          if requested is None or any(name_ == field_ or name_.startswith(f"{field_}_")
+                                                      for field_ in requested)]
+            if len(deepfields) == 0:
+                raise ValueError(f"no visit of the deep fields {fields}: the survey has {self.deepfields}")
+            self._warn_missing_deepfields_(deepfields, fields)
+
+        if bands is None: # same bands (and colors) on all rows, from blue to red
+            bands = sorted(self.data["band"].unique(), key=lambda band_: "ugrizy".find(band_[-1]))
+        if boundary is None:
+            boundary = self.get_night_boundary()
+
+        prop = dict(bands=bands, band_colors=band_colors, boundary=boundary) | kwargs
+        if not per_deepfield or len(deepfields) == 1: # a single axes
+            if hasattr(ax, "__len__"): # e.g. axes from plt.subplots
+                ax = np.ravel(ax)
+                if len(ax) != 1:
+                    raise ValueError(f"a single axes is needed (one deep field or per_deepfield=False), not {len(ax)}")
+                ax = ax[0]
+
+            fieldid = self.data.loc[self.data["deepfield"].isin(deepfields), "fieldid"]
+            fig = super().show_nexposures(ax=ax, fieldid=fieldid, **prop)
+            if len(deepfields) == 1:
+                ax_ = ax if ax is not None else fig.axes[0]
+                ax_.set_ylabel(f"{deepfields[0]}\nper night", fontsize="small", color="0.4")
+            return fig
+
+        # = one axes per deep field = #
+        if ax is None:
+            import matplotlib.pyplot as plt
+            fig, axes = plt.subplots(len(deepfields), 1, figsize=(9, 0.4 + 1.6 * len(deepfields)),
+                                     sharex=True)
+        else:
+            axes = np.ravel(ax)
+            if len(axes) != len(deepfields):
+                raise ValueError(f"one axes per deep field is needed: {len(deepfields)} deep fields "
+                                 f"({deepfields}), {len(axes)} axes given.")
+            fig = axes[0].figure
+
+        legend = prop.pop("legend", True) # only on the first row
+        # loop over deep fields
+        for i, (ax_, deepfield_) in enumerate(zip(axes, deepfields)):
+            fieldid = self.data.loc[self.data["deepfield"] == deepfield_, "fieldid"]
+            _ = super().show_nexposures(ax=ax_, fieldid=fieldid, legend=(legend and i == 0), **prop)
+            ax_.set_ylabel(f"{deepfield_}\nper night", fontsize="small", color="0.4")
+
+        if ax is None: # only when the figure is ours
+            fig.tight_layout()
+        return fig
+
+    # internal tricks
+    @staticmethod
+    def _warn_missing_deepfields_(deepfield, fields):
+        """Warn about the requested deep fields without any visit."""
+        requested = parse_deepfields(fields)
+        if requested is None:
+            return
+
+        found = set(deepfield)
+        missing = [field_ for field_ in requested
+                   if not any(name_ == field_ or name_.startswith(f"{field_}_") for name_ in found)]
+        if len(missing) > 0:
+            warnings.warn(f"no visit of the deep fields {missing} (known: {LSST_DEEPFIELDS}).")
+
+    # ============= #
+    #   Properties  #
+    # ============= #
+    @property
+    def label_key(self):
+        """Data column with the OpSim label of each visit (deep fields are read from it)."""
+        return self._label_key
+
+    @property
+    def deepfields(self):
+        """Names of the deep fields of the survey (e.g. ``["cosmos", "edfs_a"]``)."""
+        return sorted(self.data["deepfield"].unique())

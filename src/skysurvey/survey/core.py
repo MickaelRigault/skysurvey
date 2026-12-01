@@ -7,6 +7,76 @@ structure and shared methods for all survey types.
 import warnings
 import numpy as np
 
+def set_broken_yscale(ax, ybreak, ymax, fraction=0.7, gap=0.03): # pragma: no cover
+    """Break the y-axis: 0 to `ybreak` in the lower part, `ybreak` to `ymax` above.
+
+    The y-axis is piecewise linear: the lower `fraction` of its height shows 0
+    to `ybreak`, the rest `ybreak` to `ymax`. The break is shown by a gap
+    (of the axes background color) and ``//`` marks on the left edge.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes to modify.
+
+    ybreak : float
+        Value of the y-axis at the break.
+
+    ymax : float
+        Upper limit of the y-axis (larger than `ybreak`).
+
+    fraction : float, optional
+        Fraction of the axes height below the break. The default is 0.7.
+
+    gap : float, optional
+        Height of the gap at the break, as a fraction of the axes height.
+        The default is 0.03.
+
+    Returns
+    -------
+    None
+
+    Raises
+    ------
+    ValueError
+        If `ymax` is not larger than `ybreak`.
+    """
+    from matplotlib.patches import Rectangle
+    from matplotlib.ticker import MaxNLocator, NullLocator
+
+    if ymax <= ybreak:
+        raise ValueError(f"ymax must be larger than ybreak, not {ymax=}, {ybreak=}")
+
+    # piecewise linear scale: [0, ybreak] -> [0, fraction], [ybreak, ymax] -> [fraction, 1]
+    upper = (1 - fraction) / (ymax - ybreak)
+    def forward(y):
+        y = np.asarray(y, dtype=float)
+        return np.where(y <= ybreak, y * fraction / ybreak, fraction + (y - ybreak) * upper)
+
+    def inverse(y):
+        y = np.asarray(y, dtype=float)
+        return np.where(y <= fraction, y * ybreak / fraction, ybreak + (y - fraction) / upper)
+
+    ax.set_yscale("function", functions=(forward, inverse))
+    ax.set_ylim(0, ymax)
+
+    # ticks: chosen in each part
+    ticks_low = MaxNLocator(nbins=3, integer=True).tick_values(0, ybreak)
+    ticks_up = MaxNLocator(nbins=2, integer=True).tick_values(ybreak, ymax)
+    ticks = np.concatenate([ticks_low[(ticks_low >= 0) & (ticks_low < ybreak * 0.9)],
+                            ticks_up[(ticks_up > ybreak) & (ticks_up <= ymax)]])
+    ax.set_yticks(ticks)
+    ax.yaxis.set_minor_locator(NullLocator())
+
+    # = the break: a gap over the bars and // on the left = #
+    ax.add_patch(Rectangle((0, fraction - gap / 2), 1, gap, transform=ax.transAxes,
+                           facecolor=ax.get_facecolor(), edgecolor="none", zorder=10, clip_on=False))
+    prop = dict(transform=ax.transAxes, color="0.4", lw=1, clip_on=False, zorder=11)
+    dx, dy = 0.006, 0.03 # [axes fraction]
+    for y_ in [fraction - gap / 2, fraction + gap / 2]:
+        ax.plot([-dx, dx], [y_ - dy / 2, y_ + dy / 2], **prop)
+
+
 class BaseSurvey( object ):
     """Base class for all survey types.
 
@@ -304,11 +374,15 @@ class BaseSurvey( object ):
         raise NotImplementedError("you have not implemented show for your survey")
 
 
-    def show_nexposures(self, ax=None, exposure_key="expid",
-                            bands=None,perband=True, band_key="band", band_colors=None,
-                            fieldid=None,
+    def show_nexposures(self, ax=None, exposure_key=None,
+                            bands=None, perband=True, band_key="band", band_colors=None,
+                            fieldid=None, boundary=None, ybreak=None,
                             legend=True, **kwargs):
-        """Show the number of exposures per day.
+        """Show the number of exposures per night.
+
+        The nights are defined as in :meth:`skysurvey.DataSet.get_data` with
+        ``join_bandday``: they change at `boundary` (by default the daytime
+        found from the logs, see :meth:`get_night_boundary`), not at 0h UT.
 
         Parameters
         ----------
@@ -316,8 +390,12 @@ class BaseSurvey( object ):
             Axes to plot on. If None, a new figure and axes are created.
             The default is None.
 
-        exposure_key : str, optional
-            Column name of the exposure id. The default is 'expid'.
+        exposure_key : str or None, optional
+            Column name of the exposure id, for logs with several rows per
+            exposure (e.g. ``"expid"`` for ZTF quadrants, ``"fieldid"`` for HSC
+            logs per CCD). If None, ``"expid"`` is used if it is in the data,
+            otherwise each row is one exposure (e.g. LSST visits).
+            The default is None.
 
         bands : list or None, optional
             List of bands to plot (used if `perband` is True). If None, all the
@@ -331,12 +409,25 @@ class BaseSurvey( object ):
             Column name of the band. The default is 'band'.
 
         band_colors : list or None, optional
-            Colors for each band, in the same order as `bands`. If None, the
-            default matplotlib colors are used. The default is None.
+            Colors for each band, in the same order as `bands`. If None, from
+            ``skysurvey.config.BAND_COLORS`` (matplotlib colors for the bands
+            without any). The default is None.
 
         fieldid : int, list or None, optional
             Field id(s) to consider. If None, all fields are used.
             The default is None.
+
+        boundary : float or None, optional
+            Time of day separating two nights, as a fraction of the UT day.
+            If None, from :meth:`get_night_boundary`, or 0 (0h UT) if the logs
+            have no daytime. The default is None.
+
+        ybreak : float or None, optional
+            Break the y-axis at this number of exposures: the lower 70% of the
+            axis shows 0 to `ybreak`, the upper 30% the rest, up to the maximum
+            (see :func:`set_broken_yscale`). Useful when a few nights have
+            many more exposures than the others (e.g. deep fields). Ignored if
+            no night has more than `ybreak` exposures. The default is None.
 
         legend : bool, optional
             If True, show the legend. The default is True.
@@ -348,15 +439,61 @@ class BaseSurvey( object ):
         -------
         matplotlib.figure.Figure
             The figure containing the plot.
+
+        Raises
+        ------
+        ValueError
+            If `exposure_key` is not a column of the data.
+
+        Warns
+        -----
+        UserWarning
+            If the logs have no daytime (nights change at 0h UT), or if each
+            row is counted as an exposure while the data have a ``ccdid``
+            column (set `exposure_key`).
         """
         from astropy.time import Time
+        from ..config import get_band_color
 
-        day = self.data["mjd"].astype(int)
-        day.name = "day"
-        data = self.data.join(day) # this is a copy
-
+        data = self.data
         if fieldid is not None:
             data = data[data["fieldid"].isin( np.atleast_1d(fieldid) )]
+
+        # one row per exposure
+        if exposure_key is None:
+            if "expid" in data:
+                exposure_key = "expid"
+            elif "ccdid" in data:
+                warnings.warn("each row is counted as one exposure, but the data have a ccdid column: "
+                              "set exposure_key (e.g. 'fieldid').")
+        elif exposure_key not in data:
+            raise ValueError(f"exposure_key {exposure_key!r} is not a column of the data: {list(data.columns)}")
+
+        if exposure_key is not None:
+            data = data.groupby(exposure_key)[["mjd", band_key]].first()
+
+        # night of each exposure (not the UT day: 0h UT is during the night in Chile)
+        if boundary is None:
+            try:
+                boundary = self.get_night_boundary()
+            except ValueError: # observations at all times of day (e.g. space telescope)
+                warnings.warn("no daytime in the logs: nights change at 0h UT, set boundary to change it.")
+                boundary = 0
+
+        night = np.floor(data["mjd"].to_numpy() - boundary).astype(int)
+
+        # number of exposures per night (and band): nights x bands
+        if perband:
+            nobs = data.groupby([night, data[band_key].to_numpy()]).size().unstack(fill_value=0)
+            if bands is not None:
+                nobs = nobs.reindex(columns=bands, fill_value=0)
+        else:
+            nobs = data.groupby(night).size().to_frame("all")
+
+        bands = list(nobs.columns)
+        max_obs = nobs.sum(axis=1).max()
+        # night n starts in the afternoon of UT day n (boundary ~ local noon): its date.
+        times = Time(nobs.index.to_numpy(dtype=float), format="mjd").datetime
 
         if ax is None:
             import matplotlib.pyplot as plt
@@ -365,37 +502,19 @@ class BaseSurvey( object ):
         else:
             fig = ax.figure
 
-        if not perband:
-            nobs = data.groupby(exposure_key).first().groupby("day").size()
-            max_obs = nobs.max()
-            all_days = nobs.index
-            nbands = 1
-        else:
-            nobs = data.groupby(exposure_key).first().groupby(["day", band_key]).size()
-            max_obs = nobs.groupby(level=0).sum().max()
-            all_days = nobs.index.levels[0]
-            if bands is None:
-                bands = nobs.index.levels[1]
-            nbands = len(bands)
-
-        times = Time(all_days.astype( float ), format="mjd").datetime
-
         # plotting properties
         prop = {**dict(zorder=3, width=0.95), **kwargs}
-
-        if perband:
-            bottom = 0
-            if band_colors is None:
-                band_colors = [None for i_ in range(len(bands))]
-
-            for band_, color_ in zip( bands, band_colors ):
-                d_ = nobs.xs(band_, level=1).reindex(all_days).fillna(0).astype(int).values
-                ax.bar(times, d_, color=color_,
-                       bottom=bottom, label=f"{band_}",
-                       **prop)
-                bottom += d_
+        if not perband:
+            ax.bar(times, nobs["all"].to_numpy(), **prop)
         else:
-             ax.bar(times, nobs.values, **prop)
+            if band_colors is None:
+                band_colors = get_band_color(bands)
+
+            bottom = np.zeros(len(nobs), dtype=int)
+            for band_, color_ in zip(bands, band_colors):
+                nobs_ = nobs[band_].to_numpy()
+                ax.bar(times, nobs_, color=color_, bottom=bottom, label=f"{band_}", **prop)
+                bottom += nobs_
 
         from matplotlib import dates as mdates
         locator = mdates.AutoDateLocator()
@@ -403,18 +522,22 @@ class BaseSurvey( object ):
         ax.xaxis.set_major_locator(locator)
         ax.xaxis.set_major_formatter(formatter)
 
-
         clearwhich = ["left","right","top"] # "bottom"
         [ax.spines[which].set_visible(False) for which in clearwhich]
         ax.tick_params(axis="y", labelsize="small",
                                    labelcolor="0.7", color="0.7")
 
         ax.grid(axis="y", lw=0.5, color='0.7', zorder=1, alpha=0.5)
-        ax.set_ylabel("exposures per day", color="0.7", fontsize="small")
+        ax.set_ylabel("exposures per night", color="0.7", fontsize="small")
 
-        ax.set_ylim(ymin=0, ymax=np.round(max_obs*1.05,decimals=-1) )
-        if legend:
-            ax.legend(loc=[0,1], ncol=nbands, frameon=False, fontsize="small")
+        ymax = np.ceil(max_obs * 1.05)
+        if ybreak is not None and max_obs > ybreak:
+            set_broken_yscale(ax, ybreak, ymax)
+        else:
+            ax.set_ylim(ymin=0, ymax=ymax)
+
+        if legend and perband:
+            ax.legend(loc=[0,1], ncol=len(bands), frameon=False, fontsize="small")
 
         return fig
 

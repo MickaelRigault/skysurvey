@@ -137,3 +137,78 @@ def test_get_night_boundary_all_day():
     survey = get_survey_at(np.arange(0, 1, 1 / 1440))
     with pytest.raises(ValueError):
         survey.get_night_boundary()
+
+
+# tests for the func show_nexposures
+def get_nexposures_shown(fig):
+    """ number of exposures per bar (night) of each band shown, as {band: heights} """
+    ax = fig.axes[0]
+    return {container_.get_label(): np.array([bar_.get_height() for bar_ in container_])
+            for container_ in ax.containers}
+
+def test_show_nexposures_one_row_per_exposure():
+    # no expid (e.g. LSST visits): each row is one exposure.
+    # observing from 23h to 1h UT: 0h UT is in the night, which must not be split.
+    survey = get_survey_at(np.array([23, 24.5]) / 24, ndays=5)
+    shown = get_nexposures_shown(survey.show_nexposures(boundary=0.5))
+    assert list(shown) == ["g"]
+    np.testing.assert_array_equal(shown["g"], [2, 2, 2, 2, 2]) # 5 nights of 2 exposures (6 UT days)
+
+def test_show_nexposures_expid():
+    # several rows per exposure (e.g. ZTF quadrants): exposures counted once
+    data = pandas.DataFrame({"mjd": [0.1, 0.1, 0.2, 0.2, 1.1], "band": ["g", "g", "r", "r", "g"],
+                             "expid": [1, 1, 2, 2, 3], "skynoise": 1., "gain": 1., "zp": 25.})
+    shown = get_nexposures_shown(BaseSurvey(data).show_nexposures(boundary=0.5))
+    np.testing.assert_array_equal(shown["g"], [1, 1])
+    np.testing.assert_array_equal(shown["r"], [1, 0])
+
+def test_show_nexposures_bands_and_total():
+    survey = get_survey_at(np.array([1, 2]) / 24, ndays=3)
+    shown = get_nexposures_shown(survey.show_nexposures(bands=["r", "g"], boundary=0.5))
+    assert list(shown) == ["r", "g"]
+    np.testing.assert_array_equal(shown["r"], [0, 0, 0]) # band not observed: 0
+    fig = survey.show_nexposures(perband=False, boundary=0.5)
+    assert sum(bar_.get_height() for bar_ in fig.axes[0].patches) == len(survey.data)
+
+def test_show_nexposures_few_exposures_ylim():
+    survey = get_survey_at(np.array([1]) / 24, ndays=1)
+    assert survey.show_nexposures(boundary=0.5).axes[0].get_ylim()[1] >= 1
+
+def test_show_nexposures_invalid_exposure_key(survey):
+    with pytest.raises(ValueError):
+        survey.show_nexposures(exposure_key="unknown")
+
+def test_show_nexposures_ccdid_warns(logs):
+    with pytest.warns(UserWarning, match="exposure_key"):
+        BaseSurvey(logs.assign(ccdid=1)).show_nexposures(boundary=0.5)
+
+def test_show_nexposures_no_daytime_warns():
+    survey = get_survey_at(np.arange(0, 1, 1 / 1440), ndays=2)
+    with pytest.warns(UserWarning, match="0h UT"):
+        survey.show_nexposures()
+
+def test_show_nexposures_ybreak():
+    # 1 exposure per night, and 50 on the last night: the y-axis is broken at 5
+    mjd = np.concatenate([np.arange(5) + 0.1, 5.1 + np.arange(50) * 0.001])
+    survey = BaseSurvey(pandas.DataFrame({"mjd": mjd, "band": "g", "skynoise": 1., "gain": 1., "zp": 25.}))
+    ax = survey.show_nexposures(ybreak=5, boundary=0.5).axes[0]
+    assert ax.get_yscale() == "function"
+    assert ax.get_ylim()[1] >= 50
+    # 0 to 5 in the lower 70% of the axis, the rest above
+    to_axes = lambda y_: ax.transLimits.transform(ax.transScale.transform([[0, y_]]))[0, 1]
+    assert np.isclose(to_axes(5), 0.7)
+    assert np.isclose(to_axes(2.5), 0.35)
+
+def test_show_nexposures_ybreak_not_needed():
+    survey = get_survey_at(np.array([1, 2]) / 24, ndays=3)
+    ax = survey.show_nexposures(ybreak=10, boundary=0.5).axes[0]
+    assert ax.get_yscale() == "linear", "no night above ybreak: no break"
+
+# tests for the func set_broken_yscale
+def test_set_broken_yscale_invalid():
+    import matplotlib.pyplot as plt
+    from skysurvey.survey.core import set_broken_yscale
+    fig, ax = plt.subplots()
+    with pytest.raises(ValueError):
+        set_broken_yscale(ax, ybreak=10, ymax=5)
+    plt.close(fig)

@@ -79,7 +79,7 @@ class _FootPrintHandler_( object ):
         ax.autoscale_view()
         return fig
 
-    def get_skyarea(self, as_multipolygon=True):
+    def get_skyarea(self, as_multipolygon=True, union_all=True):
         """Get the multipolygon (or list) of field geometries.
 
         Parameters
@@ -88,16 +88,30 @@ class _FootPrintHandler_( object ):
             If True, returns a multipolygon. Otherwise, returns the array of
             polygons. The default is True.
 
+        union_all : bool, optional
+            Ignored if `as_multipolygon` is False. If True, the union of all
+            the field geometries is returned (overlapping fields are merged),
+            using :func:`shapely.union_all`. The default is True.
+
         Returns
         -------
-        shapely.geometry.MultiPolygon or numpy.ndarray
-            The field geometries.
+        shapely.geometry.base.BaseGeometry, shapely.geometry.MultiPolygon or numpy.ndarray
+            The field geometries: the merged geometry if `as_multipolygon` and
+            `union_all` are True, a MultiPolygon if only `as_multipolygon` is
+            True, the array of polygons otherwise.
         """
+
         from shapely import geometry
         list_of_geoms = self.fields["geometry"].values
         if as_multipolygon:
-            return geometry.MultiPolygon(list_of_geoms)
-        return list_of_geoms
+            skyarea = geometry.MultiPolygon(list_of_geoms)
+            if union_all:
+                from shapely import union_all
+                skyarea = union_all(skyarea)
+        else:
+            skyarea = list_of_geoms
+
+        return skyarea
 
     # ============== #
     #  Properties    #

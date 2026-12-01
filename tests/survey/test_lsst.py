@@ -337,3 +337,194 @@ def test_show_nvisits_map(survey):
     fig = survey.show_nvisits_map(10., 0., size=2, step=0.1)
     assert isinstance(fig, matplotlib.figure.Figure)
     plt.close(fig)
+
+
+# ================ #
+#  LSSTDeepFields  #
+# ================ #
+from skysurvey.survey.lsst import (LSSTDeepFields, get_deepfield_names, get_deepfields_sql,
+                                   parse_deepfields, get_opsim_columns)
+
+def write_opsim(tmp_path, observations, name="opsim_ddf.db"):
+    """ write an OpSim-like database """
+    filepath = tmp_path / name
+    connect = sqlite3.connect(filepath)
+    observations.to_sql("OBSERVATIONS", connect, index=False)
+    connect.close()
+    return str(filepath)
+
+@pytest.fixture
+def opsim_ddf_path(tmp_path):
+    """ OpSim v5.3-like: band column, filter as physical filter id, deep fields in target_name """
+    target_name = ["ddf_cosmos, lowdust", "ddf_cosmos, lowdust", "ddf_edfs_a, lowdust",
+                   "ddf_edfs_a, ddf_edfs_b, lowdust", "ddf_edfs_b, lowdust", "lowdust", "",
+                   "lowdust, ddf_xmm_lss"] # last: old (v5.1) order
+    nvisits = len(target_name)
+    observations = pandas.DataFrame({"observationId": np.arange(100, 100 + nvisits),
+                                     "fieldRA": [150., 150., 58., 61., 63., 10., 20., 35.],
+                                     "fieldDec": [2., 2., -49., -48.5, -48., 0., 0., -4.8],
+                                     "rotSkyPos": 0.,
+                                     "observationStartMJD": 61000. + np.arange(nvisits),
+                                     "band": ["g", "r", "i", "z", "y", "u", "g", "r"],
+                                     "filter": ["g_6", "r_57", "i_39", "z_20", "y_10", "u_24", "g_6", "r_57"],
+                                     "fiveSigmaDepth": 24.,
+                                     "visitExposureTime": 30.,
+                                     "night": np.arange(1, nvisits + 1),
+                                     "target_name": target_name})
+    return write_opsim(tmp_path, observations)
+
+@pytest.fixture
+def ddf(opsim_ddf_path):
+    return LSSTDeepFields.from_opsim(opsim_ddf_path)
+
+
+# tests for the func parse_opsim (band)
+def test_parse_opsim_band_column(opsim_ddf_path):
+    # since OpSim v5.3, filter is the physical filter id: band must be read from band
+    data = parse_opsim(opsim_ddf_path)
+    assert list(data["band"]) == ["lsstg", "lsstr", "lssti", "lsstz", "lssty", "lsstu", "lsstg", "lsstr"]
+    assert data["gain"].notna().all()
+
+def test_parse_opsim_filter_as_band(opsim_path):
+    # old OpSim: no band column, filter is the band
+    data = parse_opsim(opsim_path)
+    assert list(data["band"]) == ["lsstr", "lsstr", "lsstg"]
+    assert "target_name" not in data, "no target_name in this opsim"
+
+def test_parse_opsim_keep_columns(opsim_ddf_path):
+    data = parse_opsim(opsim_ddf_path, keep_columns=["night"])
+    assert list(data["night"]) == list(range(1, 9))
+    with pytest.raises(ValueError):
+        parse_opsim(opsim_ddf_path, keep_columns=["unknown"])
+
+# tests for the func get_opsim_columns
+def test_get_opsim_columns(opsim_ddf_path):
+    assert {"band", "filter", "target_name"} <= set(get_opsim_columns(opsim_ddf_path))
+
+
+# tests for the func parse_deepfields
+def test_parse_deepfields():
+    assert parse_deepfields("*") is None
+    assert parse_deepfields("COSMOS") == ["cosmos"]
+    assert parse_deepfields(["ddf_edfs_a", "XMM-LSS"]) == ["edfs_a", "xmm_lss"]
+
+# tests for the func get_deepfield_names
+def test_get_deepfield_names_all():
+    labels = pandas.Series(["ddf_cosmos, lowdust", "lowdust, ddf_edfs_a", "lowdust", "DD:XMM_LSS",
+                            "ddf_edfs_a, ddf_edfs_b, lowdust"], index=[5, 6, 7, 8, 9])
+    names = get_deepfield_names(labels)
+    assert list(names.index) == [5, 6, 7, 8, 9]
+    assert names.tolist()[:2] == ["cosmos", "edfs_a"] and pandas.isna(names[7])
+    assert names[8] == "xmm_lss", "OpSim < v4 notes"
+    assert names[9] == "edfs_a", "first deep field of the label"
+
+def test_get_deepfield_names_requested():
+    labels = pandas.Series(["ddf_cosmos, lowdust", "ddf_edfs_a, ddf_edfs_b, lowdust", "ddf_edfs_b"])
+    assert get_deepfield_names(labels, "edfs_b").tolist()[1:] == ["edfs_b", "edfs_b"], "first requested field"
+    assert get_deepfield_names(labels, "edfs").notna().tolist() == [False, True, True], "edfs: edfs_a and edfs_b"
+    assert get_deepfield_names(labels, "cos").isna().all(), "no partial name match"
+
+# tests for the func get_deepfields_sql
+def test_get_deepfields_sql():
+    assert "target_name LIKE '%ddf_cosmos%'" in get_deepfields_sql(["cosmos"])
+    assert "note LIKE '%dd:%'" in get_deepfields_sql("*", label_key="note")
+
+
+# tests for the class LSSTDeepFields
+def test_deepfields_from_opsim_all(ddf):
+    assert isinstance(ddf, LSST)
+    assert ddf.deepfields == ["cosmos", "edfs_a", "edfs_b", "xmm_lss"]
+    assert len(ddf.data) == 6, "visits outside deep fields are dropped"
+    assert len(ddf.fields) == 6 and set(ddf.fields.index) == set(ddf.data["fieldid"])
+    assert ddf.label_key == "target_name"
+
+def test_deepfields_from_opsim_fields(opsim_ddf_path):
+    ddf = LSSTDeepFields.from_opsim(opsim_ddf_path, fields=["COSMOS", "edfs_b"])
+    assert ddf.data.groupby("deepfield").size().to_dict() == {"cosmos": 2, "edfs_b": 2}
+
+def test_deepfields_from_opsim_sql_where(opsim_ddf_path):
+    ddf = LSSTDeepFields.from_opsim(opsim_ddf_path, sql_where="night <= 3")
+    assert ddf.deepfields == ["cosmos", "edfs_a"]
+
+def test_deepfields_from_opsim_note(tmp_path):
+    # OpSim < v4: deep fields in note, no band nor target_name
+    observations = pandas.DataFrame({"observationId": [1, 2, 3], "fieldRA": [150., 10., 35.],
+                                     "fieldDec": [2., 0., -4.8], "rotSkyPos": 0.,
+                                     "observationStartMJD": [60000., 60001., 60002.],
+                                     "filter": ["g", "r", "i"], "fiveSigmaDepth": 24.,
+                                     "visitExposureTime": 30., "note": ["DD:COSMOS", "blob, gr, a", "DD:XMM_LSS"]})
+    ddf = LSSTDeepFields.from_opsim(write_opsim(tmp_path, observations))
+    assert ddf.label_key == "note"
+    assert ddf.deepfields == ["cosmos", "xmm_lss"]
+    assert list(ddf.data["band"]) == ["lsstg", "lssti"]
+
+def test_deepfields_from_opsim_dataframe(opsim_ddf_path):
+    opsim = read_opsim(opsim_ddf_path, columns=None)
+    ddf = LSSTDeepFields.from_opsim(opsim, fields="edfs")
+    assert ddf.deepfields == ["edfs_a", "edfs_b"]
+
+def test_deepfields_from_opsim_errors(opsim_ddf_path, opsim_path):
+    with pytest.raises(ValueError):
+        LSSTDeepFields.from_opsim(opsim_ddf_path, fields="euclid")
+    with pytest.raises(ValueError): # no target_name nor note column
+        LSSTDeepFields.from_opsim(opsim_path)
+    with pytest.warns(UserWarning, match="euclid"):
+        LSSTDeepFields.from_opsim(opsim_ddf_path, fields=["cosmos", "euclid"])
+
+# tests for the func select_deepfields
+def test_select_deepfields(ddf):
+    cosmos = ddf.select_deepfields("cosmos")
+    assert isinstance(cosmos, LSSTDeepFields)
+    assert cosmos.deepfields == ["cosmos"]
+    assert len(cosmos.data) == 2 and len(cosmos.fields) == 2
+    assert len(ddf.data) == 6, "the original survey has been modified"
+    assert cosmos.per_ccd == ddf.per_ccd and cosmos.label_key == ddf.label_key
+
+def test_select_deepfields_shared_visit(ddf):
+    # the visit labelled with both EDFS fields is edfs_a, but edfs_b when only edfs_b is selected
+    edfs_b = ddf.select_deepfields("edfs_b")
+    assert len(edfs_b.data) == 2
+    assert (edfs_b.data["deepfield"] == "edfs_b").all()
+
+def test_select_deepfields_errors(ddf):
+    with pytest.raises(ValueError):
+        ddf.select_deepfields("euclid")
+    with pytest.warns(UserWarning, match="euclid"):
+        ddf.select_deepfields(["cosmos", "euclid"])
+
+def test_deepfields_radec_to_fieldid(ddf):
+    # LSST methods work: the COSMOS boresight is observed by the 2 COSMOS visits
+    fieldids = ddf.radec_to_fieldid(pandas.DataFrame({"ra": [150.05], "dec": [2.05]}))
+    assert set(fieldids["fieldid"]) == {100, 101}
+
+# tests for the func show_nexposures
+def test_deepfields_show_nexposures(ddf):
+    import matplotlib
+    matplotlib.use("Agg")
+    fig = ddf.show_nexposures(boundary=0.5)
+    assert len(fig.axes) == 4, "one row per deep field"
+    fig = ddf.show_nexposures(per_deepfield=False, boundary=0.5)
+    assert len(fig.axes) == 1
+
+def test_deepfields_show_nexposures_fields_ax(ddf):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    # a single field on a given axes
+    fig, ax = plt.subplots()
+    assert ddf.show_nexposures(fields="cosmos", ax=ax, boundary=0.5) is fig
+    assert len(fig.axes) == 1 and len(ax.patches) > 0
+    assert ax.get_ylabel().startswith("cosmos")
+    # several fields: one axes each ("edfs": edfs_a and edfs_b)
+    fig, axes = plt.subplots(2, 1)
+    _ = ddf.show_nexposures(fields="edfs", ax=axes, boundary=0.5)
+    assert [ax_.get_ylabel().split()[0] for ax_ in axes] == ["edfs_a", "edfs_b"]
+    # several fields together on one axes
+    fig, ax = plt.subplots()
+    _ = ddf.show_nexposures(fields=["cosmos", "edfs"], ax=ax, per_deepfield=False, boundary=0.5)
+    # errors
+    with pytest.raises(ValueError): # 2 fields, 1 axes
+        ddf.show_nexposures(fields="edfs", ax=ax, boundary=0.5)
+    with pytest.raises(ValueError):
+        ddf.show_nexposures(fields="euclid", boundary=0.5)
+    plt.close("all")

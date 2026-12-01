@@ -34,6 +34,7 @@ Survey-specific classes
 
    ZTF
    LSST
+   LSSTDeepFields
    DES
    DESWide
    SNLS
@@ -65,6 +66,10 @@ Observing logs
 
    read_opsim
    parse_opsim
+   get_opsim_columns
+   get_deepfield_names
+   survey.lsst.parse_deepfields
+   survey.lsst.get_deepfields_sql
    get_weblogs
    register_snls_bandpasses
    survey.roman.parse_simlib
