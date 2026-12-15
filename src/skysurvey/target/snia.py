@@ -6,39 +6,28 @@ The `SNeIa` class is a pre-defined Transient class, meaning that the basic
 See the corresponding documentation page in "List of transient classes" for
 more detail on this Transient class.
 
-The `SNeIa` is defined as such:
+The `SNeIa` is defined as such (simplified):
 
 .. code-block:: python
    :caption: The SNeIa class.
 
    class SNeIa( Transient ):
        _KIND = "SNIa"
-       _TEMPLATE_SOURCE = "salt2"
-       _VOLUME_RATE = 2.35 * 10**4 # Perley 2020
-       _MODEL = dict( redshift ={"param":{"zmax":0.2}, "as":"z"},
+       _TEMPLATE = "salt2"
+       _RATE = frohmaier_rate # 2.27e4 (1+z)^1.70 Gpc-3 yr-1, Frohmaier et al. 2019
+       _AMPLITUDE_NAME = "x0"
+       _MODEL = dict( redshift = {"func": "draw_redshift", "kwargs": {"zmax": 0.2}, "as": "z"},
+                      x1 = {"func": SNeIaStretch.nicolas2021},
+                      c = {"func": SNeIaColor.intrinsic_and_dust},
+                      t0 = {"func": random_uniform, "kwargs": {"low": 56_000, "high": 56_200}},
+                      magabs = {"func": SNeIaMagnitude.tripp1998,
+                                "kwargs": {"x1": "@x1", "c": "@c", "mabs": -19.3, "sigmaint": 0.10}},
+                      magobs = {"func": "magabs_to_magobs", "kwargs": {"z": "@z", "magabs": "@magabs"}},
+                      radec = {"func": random_radec, "as": ["ra", "dec"]},
+                    )
 
-                       x1={"model":"nicolas2021"},
-
-                       c={"model":"intrinsic_and_dust"},
-
-                       t0={"model":"uniform",
-                           "param":{"mjd_range":[59000, 59000+365*4]} },
-
-                       magabs={"model":"tripp1998",
-                               "input":["x1","c"]
-                              },
-
-                       magobs={"model":"magabs_to_magobs",
-                               "input":["z", "magabs"]},
-
-                       x0={"model":"magobs_to_x0",
-                           "input":["magobs"]},
-
-                       radec={"model":"random",
-                              "param":dict(ra_range=[0, 360],
-                              dec_range=[-30, 90]),
-                              "as":["ra","dec"]}
-                        )
+The amplitude ``x0`` is not drawn: it is derived from ``magobs`` when the
+lightcurves are built.
 
 Pre-defined models for the `SNeIa` parameters (color, stretch, magnitude)
 are also defined.
@@ -49,12 +38,12 @@ from .core import Transient
 
 from ..tools.utils import random_radec, random_uniform
 
-def frohmaier_rate(z, r0=2.27e4, alpha=1.70):
+def frohmaier_rate(z, r0=2.27e4, alpha=1.70, **kwargs):
     """Get the SN Ia volumetric rate as a function of redshift.
 
     Power law ``r0 * (1 + z)**alpha`` fitted by Frohmaier et al. (2019,
     MNRAS 486, 2308, eq. 6) to the PTF, SDSS, SNLS, SDF and CANDELS rates,
-    for z < 1.
+    for z < 1. This is the default rate of `SNeIa`.
 
     Parameters
     ----------
@@ -69,12 +58,16 @@ def frohmaier_rate(z, r0=2.27e4, alpha=1.70):
     alpha : float, optional
         Power law index. The default is 1.70 (+/- 0.21).
 
+    **kwargs
+        Rate options skysurvey may pass to any rate function (e.g.
+        ``flatten_ndim``), ignored.
+
     Returns
     -------
     float or numpy.ndarray
         Volumetric rate in SNe Ia per Gpc3 per year (rest-frame).
     """
-    return r0 * (1 + z)**alpha
+    return r0 * (1 + np.asarray(z))**alpha
 
 # ================== #
 #                    #
@@ -439,9 +432,11 @@ class SNeIa( Transient ):
     _TEMPLATE : str
         The template to use. The default is "salt2".
 
-    _RATE : float
-        The volumetric rate of SNe Ia (in Gpc-3 / yr, assuming H0=70).
-        The default is 2.35 * 10**4 (Perley 2020).
+    _RATE : callable
+        The volumetric rate of SNe Ia as a function of redshift (in Gpc-3 / yr,
+        assuming H0=70). The default is `frohmaier_rate`, 2.27e4 (1+z)^1.70
+        (Frohmaier et al. 2019). Before skysurvey 1.5, it was the constant
+        2.35e4 of Perley et al. (2020).
 
     _AMPLITUDE_NAME : str
         The name of the amplitude parameter. The default is "x0".
@@ -461,7 +456,10 @@ class SNeIa( Transient ):
 
     _KIND = "SNIa"
     _TEMPLATE = "salt2"
-    _RATE = 2.35 * 10**4 # Perley 2020 | this assumes H0=70, see Transient._RATE_H0
+    # staticmethod: a function stored as class attribute would otherwise become a method,
+    # and self._RATE(z) would receive self as z.
+    _RATE = staticmethod(frohmaier_rate) # Frohmaier+2019 | this assumes H0=70, see Transient._RATE_H0
+    # _RATE = 2.35 * 10**4 # Perley 2020 (constant, default before v1.5)
     _AMPLITUDE_NAME = "x0"
 
     # {'name': {func: ,'kwargs': {}, 'as': str_or_list }}
