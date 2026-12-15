@@ -22,26 +22,30 @@ from skysurvey.target.rates import draw_redshift
 from skysurvey.tools.utils import random_radec
 
 
-SNIA_RATE = 2.35e4 # SNeIa._RATE in Gpc-3/yr, defined for H0=70
+def SNIA_RATE(z): # SNeIa._RATE in Gpc-3/yr, defined for H0=70 (Frohmaier et al. 2019)
+    return 2.27e4 * (1 + z)**1.70
+
 RATE_H0 = 70 # Transient._RATE_H0
 
 
 def expected_ntargets_per_year(zmax, rate, zmin=0, cosmology=Planck18, rate_H0=RATE_H0):
     """ number of transients per observer-frame year in the full sky.
 
-    N = rate x (H0/rate_H0)^3 x int_zmin^zmax dV/dz / (1+z) dz
+    N = (H0/rate_H0)^3 x int_zmin^zmax rate(z) dV/dz / (1+z) dz
 
     - dV/dz is the comoving volume element (full sky, Gpc^3)
     - 1/(1+z) is the cosmological time dilation: one year in the observer
       frame is 1/(1+z) year in the transient rest-frame.
     - (H0/rate_H0)^3 rescales a rate given in h70^3 Gpc^-3 to the cosmology.
+    - rate is a volumetric rate (Gpc^-3 yr^-1) or a function of z returning it.
     """
+    rate_of_z = rate if callable(rate) else (lambda z: rate)
     def dn_dz(z):
         dvdz = cosmology.differential_comoving_volume(z).to("Gpc^3/sr").value * 4*np.pi
-        return dvdz / (1+z)
+        return rate_of_z(z) * dvdz / (1+z)
 
-    nper_rate = integrate.quad(dn_dz, zmin, zmax)[0]
-    return rate * (cosmology.H0.value / rate_H0)**3 * nper_rate
+    ntargets = integrate.quad(dn_dz, zmin, zmax)[0]
+    return (cosmology.H0.value / rate_H0)**3 * ntargets
 
 
 def get_flatfnu_source(sigma_t=10.):
@@ -124,8 +128,9 @@ def test_snia_number_low_redshift():
     data = skysurvey.SNeIa().draw(nyears=nyears, zmax=zmax, tstart=59_000)
 
     expected = expected_ntargets_per_year(zmax, SNIA_RATE) * nyears # ~1800 targets
-    # 1 target out of 1800 is the int() rounding of the drawn size.
-    assert np.isclose(len(data), expected, atol=1.), f"{len(data)=} while {expected=:.1f}"
+    # 1.5 targets out of 1800: up to 1 from the int() rounding of the drawn size,
+    # ~0.2 from the sky fraction estimated by draw() (~1e-4 low, see test above).
+    assert np.isclose(len(data), expected, atol=1.5), f"{len(data)=} while {expected=:.1f}"
 
 @pytest.mark.parametrize("radec, skyfraction",
                          [({"dec_range": [-30, 90]}, (np.sin(np.radians(90)) - np.sin(np.radians(-30))) / 2),

@@ -10,7 +10,7 @@ from skysurvey.target.core import Transient
 from skysurvey.target.timeserie import TSTransient
 from skysurvey.target.collection import (broadcast_mapping, targets_from_collection,
                                          TargetCollection, TransientCollection,
-                                         TSTransientCollection)
+                                         TSTransientCollection, CompositeTransient)
 
 
 # Tiny hand-built sncosmo time-series sources: flat spectrum, gaussian in phase
@@ -185,3 +185,28 @@ def test_tscollection_from_sncosmo_broadcast_rate():
     collection = TSTransientCollection.from_sncosmo([make_source("fakeA"), make_source("fakeB")],
                                                     rates=5.)
     assert collection.call_down("rate") == [5., 5.]
+
+
+# tests for the func TransientCollection.draw
+class FakeComposite( CompositeTransient ):
+    _COLLECTION_OF = TSTransient
+    _TEMPLATES = [make_source("fakeA"), make_source("fakeB")]
+    _RATE = 1e3
+    _MAGABS = (-17, 0.5)
+
+def test_transientcollection_draw_size_follows_expected_numbers():
+    composite = FakeComposite()
+    # same rate at z=0, but the second grows as (1+z)^3
+    rates = [lambda z, **kwargs: 1e3 * np.ones_like(z), lambda z, **kwargs: 1e3 * (1 + z)**3]
+    _ = [target.set_rate(rate_) for target, rate_ in zip(composite.targets, rates)]
+
+    nexpected = np.asarray(composite.call_down("get_nexpected_targets", zmax=1.))
+    fraction = nexpected[0] / nexpected.sum()
+    assert fraction < 0.3, "a split on the rates at low z would give ~50%"
+
+    size = 20_000
+    data = composite.draw(size=size, zmax=1., tstart=0, rng=1)
+    drawn = np.mean(data["template"] == composite.templates[0])
+    assert len(data) == size
+    assert drawn == pytest.approx(fraction, abs=5 * np.sqrt(fraction * (1 - fraction) / size)), \
+        "the mix of a draw(size=...) should follow the expected numbers, as a draw(nyears=...)"

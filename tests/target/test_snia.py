@@ -1,6 +1,6 @@
 import numpy as np
 import pytest
-from skysurvey.target.snia import SNeIaColor, SNeIaStretch, SNeIaMagnitude, SNeIa
+from skysurvey.target.snia import SNeIaColor, SNeIaStretch, SNeIaMagnitude, SNeIa, frohmaier_rate
 from skysurvey.tools.utils import random_radec, random_uniform
 
 # tests for the class SNeIaColor
@@ -194,7 +194,8 @@ def test_sneia_attributes():
     assert sneia._TEMPLATE == "salt2"
 
     assert hasattr(sneia, "_RATE")
-    assert sneia._RATE == 2.35 * 10**4
+    assert sneia._RATE is frohmaier_rate
+    assert sneia.rate(0.) == 2.27e4 # not bound to the instance
 
     assert hasattr(sneia, "_AMPLITUDE_NAME")
     assert sneia._AMPLITUDE_NAME == "x0"
@@ -262,3 +263,10 @@ def test_set_magabs():
 
     sncosmo_model = snia.get_target_template(index=0, as_model=True, set_magabs=True)
     assert sncosmo_model.get("x0") != 1
+
+# tests for the func frohmaier_rate
+def test_frohmaier_rate():
+    assert frohmaier_rate(0) == 2.27e4
+    assert frohmaier_rate(1.) / frohmaier_rate(0.) == pytest.approx(2**1.70)
+    # skysurvey passes options like flatten_ndim to any rate function
+    assert frohmaier_rate(0.5, flatten_ndim=True) == frohmaier_rate(0.5)

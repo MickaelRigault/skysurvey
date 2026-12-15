@@ -28,6 +28,13 @@ download it (button at the top of the page) and adapt it to your needs.
       Compare wide-and-shallow with narrow-and-deep surveys for transient
       science.
 
+   .. grid-item-card:: :octicon:`filter;1.5em;sd-mr-1` SN Ia fraction vs. depth
+      :link: snia_fraction_magnitude_limited
+      :link-type: doc
+
+      How the share of SNe Ia among supernovae drops from ~70% (m<20) to
+      ~50% (m<25) in magnitude-limited samples, with the default rates.
+
    .. grid-item-card:: :octicon:`stack;1.5em;sd-mr-1` Mixed transient samples
       :link: /combining_transients
       :link-type: doc
@@ -47,5 +54,6 @@ download it (button at the top of the page) and adapt it to your needs.
    snia_hubble_diagram
    detection_efficiency
    survey_strategy
+   snia_fraction_magnitude_limited
    /combining_transients
    /analysisexamples/ztf_volumelimited_rates

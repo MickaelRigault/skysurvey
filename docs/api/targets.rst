@@ -30,6 +30,7 @@ Type Ia supernovae
    SNeIaStretch
    SNeIaColor
    SNeIaMagnitude
+   target.snia.frohmaier_rate
 
 Core-collapse supernovae
 ------------------------
@@ -46,6 +47,7 @@ Core-collapse supernovae
    SNeIcBL
    VincenziModels
    SnanaModels
+   target.sncc.boyne_rate
 
 Other transients and sources
 ----------------------------

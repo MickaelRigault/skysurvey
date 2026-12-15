@@ -1162,6 +1162,14 @@ class Target( object ):
     # =============== #
     #   Draw Methods  #
     # =============== #
+    def _get_drawn_model_(self, model=None):
+        """Get the ModelDAG used for a draw: `self.model`, updated by `model` entries if given."""
+        if model is None:
+            return self.model # a modelDAG
+
+        from modeldag import ModelDAG
+        return ModelDAG( self.model.model | model, obj=self)
+
     def draw(self, size=None,
                  zmax=None, zmin=0,
                  tstart=None, tstop=None, nyears=None,
@@ -1246,12 +1254,7 @@ class Target( object ):
         #
         # Drawn model
         #
-        if model is None:
-            drawn_model = self.model # a modelDAG
-        else:
-            from modeldag import ModelDAG
-            current_model_dict = self.model.model
-            drawn_model = ModelDAG( current_model_dict | model, obj=self)
+        drawn_model = self._get_drawn_model_(model)
 
         # => tstart, tstop format
         if type(tstart) is str:
@@ -1290,9 +1293,6 @@ class Target( object ):
             if zmax is not None:
                 kwargs.setdefault(zkey, {}).update({"zmax": zmax})
 
-            elif nyears is not None:
-                zmax = self.get_model_parameter(zkey, "zmax", None, model=drawn_model)
-
         # zmin
         # -> get forward entries that have 'zmin' as parameters
         key_redshift = drawn_model.get_func_with_args("zmin")
@@ -1300,9 +1300,6 @@ class Target( object ):
             # note: Why condition "on redshift" ?
             if zmin is not None and "redshift" in self.model.model:
                 kwargs.setdefault(zkey, {}).update({"zmin": zmin})
-
-            elif nyears is not None:
-                zmin = self.get_model_parameter(zkey, "zmin", None, model=drawn_model)
 
         if tstop is not None:
             if type( tstop ) is str:
@@ -1345,34 +1342,16 @@ class Target( object ):
         #
         # Size
         #
-        # skyarea affect get_rate
         if nyears is not None:
-            from .rates import get_ntargets
-            from ..tools.projection import radecmodel_to_skysurface
-            if "radec" in drawn_model.model.keys():
-                # radec model
-                radec_model = deepcopy(drawn_model.model["radec"])
-                # as updated by requested kwargs
-                radec_model["kwargs"] |= kwargs.get("radec", {})
-                f_area = radecmodel_to_skysurface( radec_model )
-            else:
-                if skyarea is not None:
-                    warnings.warn("skyarea given, but no radec not in model | *nyears* will not account for skyarea.")
-
-                f_area = 1
+            if skyarea is not None and "radec" not in drawn_model.model:
+                warnings.warn("skyarea given, but no radec not in model | *nyears* will not account for skyarea.")
 
             # redefine timing given nyears
             kwargs.setdefault("t0", {}).update({"low": tstart, "high": tstart + 365.25*nyears})
 
-            if zmin is None:
-                zmin = 0
-
-            # get_ntargets is full sky. f_area corrects that.
-            ntarget_per_year = get_ntargets(zmax, rate=self.rate,
-                                            rate_H0=self._rateh0,
-                                            zmin=zmin, zstep=1e-4, astype="float",
-                                            cosmology=self.cosmology)
-            size = int(ntarget_per_year * nyears * f_area)
+            # kwargs already carry skyarea and the redshift range of this draw (see above)
+            size = int(self.get_nexpected_targets(zmax=zmax, zmin=zmin, nyears=nyears,
+                                                  model=model, **kwargs))
 
         # actually draw the data
         data = drawn_model.draw(size=size, **kwargs)
@@ -1581,6 +1560,110 @@ class Transient( Target ):
         return get_rate(z, rate=self.rate,
                         rate_H0=self._rateh0, H0=self.cosmology.H0.value,
                         **kwargs)
+
+    def get_nexpected_targets(self, zmax=None, zmin=None, nyears=1, skyarea=None,
+                                  model=None, zstep=1e-4, **kwargs):
+        """Get the expected number of targets: rate x volume x time x sky fraction.
+
+        This is the number of targets `draw` gives (rounded down) when `nyears`
+        is set and `size` is not. It integrates the rate over the comoving
+        volume between `zmin` and `zmax`, with the time dilation, see
+        :func:`skysurvey.target.rates.get_ntargets`, times the fraction of
+        the sky covered by the ``radec`` model.
+
+        Parameters
+        ----------
+        zmax, zmin : float, optional
+            Redshift range. If None, that of the model entries drawing the
+            redshift (as updated by `kwargs`, as in `draw`); zmin is 0 if
+            not set at all. The default is None.
+
+        nyears : float, optional
+            Duration in (observer-frame) years. The default is 1.
+
+        skyarea : None, str or shapely.geometry.Polygon, optional
+            Sky area, as in `draw`. None means the sky covered by the
+            ``radec`` model (full sky by default). The default is None.
+
+        model : dict, optional
+            Model entries that update (a copy of) the current model, as in
+            `draw`. The default is None.
+
+        zstep : float, optional
+            Redshift step of the volume integration. The default is 1e-4
+            (as `draw`).
+
+        **kwargs
+            Model entry names and the dict of kwargs to update them with, as
+            in `draw`; only the entries setting the redshift range or the sky
+            positions (``radec``) change the expected number.
+
+        Returns
+        -------
+        float
+            Expected number of targets (not rounded).
+
+        Raises
+        ------
+        ValueError
+            If `zmax` is None and no model entry sets it.
+
+        Warns
+        -----
+        UserWarning
+            If `skyarea` is given but no model entry accepts it.
+
+        See Also
+        --------
+        draw : Draw the targets.
+        get_rate : Volumetric rate at a given redshift.
+        """
+        from .rates import get_ntargets
+        from ..tools.projection import radecmodel_to_skysurface
+
+        drawn_model = self._get_drawn_model_(model)
+
+        # redshift range: as given, else as set by the redshift entries of the model (updated by kwargs)
+        if zmax is None:
+            zmax = self._get_model_kwarg_("zmax", drawn_model, kwargs)
+            if zmax is None:
+                raise ValueError("zmax not given and no model entry sets it.")
+        if zmin is None:
+            zmin = self._get_model_kwarg_("zmin", drawn_model, kwargs, default=0)
+
+        # skyarea goes to the entries accepting it (as in draw), in a new dict: kwargs are not changed
+        skyarea = parse_skyarea(skyarea)
+        if skyarea is not None:
+            skyarea_entries = drawn_model.get_func_with_args("skyarea")
+            if len(skyarea_entries) == 0:
+                warnings.warn("skyarea given but no model entry accepts skyarea. This is ignored.")
+            kwargs = kwargs | {k: kwargs.get(k, {}) | {"skyarea": skyarea} for k in skyarea_entries}
+
+        # fraction of the sky covered by the radec model, as updated by kwargs
+        if "radec" in drawn_model.model:
+            radec_model = deepcopy(drawn_model.model["radec"])
+            radec_model["kwargs"] = radec_model.get("kwargs", {}) | kwargs.get("radec", {})
+            f_area = radecmodel_to_skysurface(radec_model)
+        else:
+            f_area = 1
+
+        # get_ntargets is per year and full sky.
+        ntargets_per_year = get_ntargets(zmax, rate=self.rate, rate_H0=self._rateh0,
+                                         zmin=zmin, zstep=zstep, astype="float",
+                                         cosmology=self.cosmology)
+        return ntargets_per_year * nyears * f_area
+
+    def _get_model_kwarg_(self, key, drawn_model, kwargs, default=None):
+        """Get the `key` kwarg of the model entries accepting it, as updated by `kwargs`.
+
+        If several entries accept `key`, the last one wins (as in `draw`).
+        """
+        value = default
+        for entry in drawn_model.get_func_with_args(key):
+            entry_kwargs = drawn_model.model[entry].get("kwargs", {}) | kwargs.get(entry, {})
+            value = entry_kwargs.get(key, value)
+
+        return value
 
     def get_lightcurve(self, band, times,
                            sncosmo_model=None, index=None,

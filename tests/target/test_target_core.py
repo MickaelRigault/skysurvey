@@ -210,6 +210,48 @@ def test_get_rate_callable_kwargs():
     target.set_cosmology(FlatLambdaCDM(H0=70, Om0=0.3))
     assert np.isclose(target.get_rate(1., factor=4), 4 / 2)
 
+# tests for the func get_nexpected_targets
+def test_get_nexpected_targets_matches_draw():
+    target = FakeTransient()
+    target.set_cosmology(FlatLambdaCDM(H0=70, Om0=0.3))
+    # draw(nyears=...) draws the expected number, rounded down. The sky fraction is estimated
+    # from random points at each call (~1e-4 precision): hence rel=1e-3 and the +/- 1 below.
+    nexpected = target.get_nexpected_targets(nyears=2) # model zmax=0.05
+    assert nexpected == pytest.approx(get_ntargets(0.05, rate=1e3, zstep=1e-4, astype=float,
+                                                   cosmology=target.cosmology) * 2, rel=1e-3)
+    assert abs(len(target.draw(nyears=2)) - nexpected) <= 1
+
+def test_get_nexpected_targets_redshift_entry():
+    target = FakeTransient()
+    # zmax set through the redshift entry, as in draw
+    assert target.get_nexpected_targets(redshift={"zmax": 0.03}) == pytest.approx(target.get_nexpected_targets(zmax=0.03), rel=1e-3)
+    # and draw uses it for the size, consistent with the drawn redshifts
+    data = target.draw(nyears=2, redshift={"zmax": 0.03})
+    assert abs(len(data) - target.get_nexpected_targets(zmax=0.03, nyears=2)) <= 1 # vs ~38 at zmax=0.05
+    assert data["z"].max() <= 0.03
+
+def test_get_nexpected_targets_zmin():
+    target = FakeTransient()
+    shell = target.get_nexpected_targets(zmin=0.03, zmax=0.05)
+    assert shell == pytest.approx(target.get_nexpected_targets(zmax=0.05) - target.get_nexpected_targets(zmax=0.03), rel=1e-3)
+
+def test_get_nexpected_targets_sky_fraction():
+    target = FakeTransient()
+    full_sky = target.get_nexpected_targets()
+    north = target.get_nexpected_targets(radec={"dec_range": [0, 90]})
+    # the sky fraction is estimated from random points (~1e-4 precision)
+    assert north == pytest.approx(full_sky / 2, rel=2e-3)
+
+def test_get_nexpected_targets_no_zmax():
+    target = FakeTransient()
+    with pytest.raises(ValueError):
+        target.get_nexpected_targets(model={"redshift": {"kwargs": {}, "as": "z"}})
+
+def test_get_nexpected_targets_skyarea_ignored_warns():
+    target = FakeTransientNoRadec()
+    with pytest.warns(UserWarning):
+        target.get_nexpected_targets(skyarea=geometry.box(0, 0, 10, 10))
+
 # tests for the func draw_redshift
 def test_draw_redshift_range():
     target = FakeTransient()

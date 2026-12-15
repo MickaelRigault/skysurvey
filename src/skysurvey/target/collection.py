@@ -546,10 +546,12 @@ class TransientCollection( TargetCollection ):
         Parameters
         ----------
         size : int, optional
-            Total number of targets to draw. If given, the number of targets
-            per template is randomly drawn following the relative rates
-            (evaluated at z=0.1). If None, each target's `draw` default is
-            used. The default is None.
+            Total number of targets to draw. If given, it is split among the
+            targets following their expected numbers (see
+            `Transient.get_nexpected_targets`: rate x volume x sky area, over
+            the redshift range of each target), so the mix is that of a draw
+            with `nyears`. If None, each target's `draw` default is used.
+            The default is None.
 
         zmin, zmax : float, optional
             Minimum and maximum redshift to be simulated. The default is None.
@@ -586,20 +588,12 @@ class TransientCollection( TargetCollection ):
             The drawn data, with a 'template' column.
         """
         if size is not None:
-            relat_rate = np.asarray( self.get_rates(0.1, relative=True) ).reshape(self.ntargets)
+            # split size following the expected number of each target (rate x volume x sky area, each over
+            # its own redshift range): the mix is then that of a draw with nyears, whatever the rates.
+            nexpected = np.asarray(self.call_down("get_nexpected_targets", zmin=zmin, zmax=zmax, **kwargs),
+                                   dtype=float)
             rng = np.random.default_rng(rng)
-            templates = rng.choice( np.arange( self.ntargets ), size=size,
-                                          p=relat_rate/relat_rate.sum() )
-
-            # using pandas to convert that into sizes.
-            # Most likely, there is a nuympy way, but it's fast enough.
-            templates = pandas.Series(templates)
-
-            # count entries and force 0 and none exist.
-            sizes = templates.value_counts().reindex( np.arange(self.ntargets)
-                                                     ).fillna(0).astype(int)
-            # and simply get the values
-            size = sizes.values # numpy
+            size = rng.multinomial(size, nexpected / nexpected.sum()) # number of targets per template
 
         draws = self.call_down("draw", margs=size,
                               zmin=zmin, zmax=zmax,
